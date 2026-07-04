@@ -1,0 +1,161 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hatching Filter</title>
+<style>
+  :root{color-scheme:dark;--bg:#101114;--panel:#1b1d22;--line:#30343d;--text:#f3f3f3;--muted:#aaa;--accent:#74d37b}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+  header{position:sticky;top:0;z-index:2;padding:14px 16px;background:#101114f2;border-bottom:1px solid var(--line);backdrop-filter:blur(8px)}
+  h1{margin:0;font-size:20px} main{max-width:900px;margin:0 auto;padding:14px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:14px}
+  .row{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin:12px 0 4px} label,.hint{color:var(--muted);font-size:14px}.hint{line-height:1.35} output{font-variant-numeric:tabular-nums;color:var(--text)}
+  input[type=range],input[type=file]{width:100%} input[type=range]{accent-color:var(--accent)} .toggle{display:flex;gap:10px;align-items:center;color:var(--text);margin:12px 0}.buttons{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  button{border:0;border-radius:12px;background:var(--accent);color:#061006;padding:13px 14px;font-size:16px;font-weight:750} button.secondary{background:#30343d;color:var(--text)}
+  canvas{display:block;width:100%;height:auto;background:#fff;border-radius:12px}.small{font-size:12px;color:#888;word-break:break-word}
+</style>
+</head>
+<body>
+<header><h1>Hatching Filter</h1><div style="font-size:12px;color:#aaa;margin-top:3px">Web link build — tested render/sliders</div></header>
+<main>
+  <section class="panel">
+    <input id="file" type="file" accept="image/*">
+    <p class="hint">Runs entirely on your phone. No upload. If the preview is blank, tap Render once after the image finishes loading.</p>
+  </section>
+  <section class="panel">
+    <div class="row"><label for="spacing">Line spacing</label><output id="spacingOut"></output></div><input id="spacing" type="range" min="4" max="32" value="9">
+    <div class="row"><label for="lineWidth">Line width</label><output id="lineWidthOut"></output></div><input id="lineWidth" type="range" min="1" max="7" value="1">
+    <div class="row"><label for="angle">Angle</label><output id="angleOut"></output></div><input id="angle" type="range" min="-80" max="80" value="-25">
+    <div class="row"><label for="contrast">Contrast</label><output id="contrastOut"></output></div><input id="contrast" type="range" min="50" max="250" value="145">
+    <div class="row"><label for="brightness">Brightness</label><output id="brightnessOut"></output></div><input id="brightness" type="range" min="50" max="180" value="100">
+    <div class="row"><label for="layers">Tone layers</label><output id="layersOut"></output></div><input id="layers" type="range" min="1" max="5" value="4">
+    <label class="toggle"><input id="cross" type="checkbox" checked> Crosshatch darker tones</label>
+    <label class="toggle"><input id="invert" type="checkbox"> White lines on black</label>
+    <div class="buttons"><button id="render" class="secondary" type="button">Render</button><button id="save" type="button">Save PNG</button></div>
+  </section>
+  <section class="panel">
+    <canvas id="output" width="600" height="400"></canvas>
+    <p id="status" class="hint">Choose an image to begin.</p>
+    <p id="debug" class="small"></p>
+  </section>
+</main>
+<script>
+'use strict';
+(function(){
+  const el = id => document.getElementById(id);
+  const canvas = el('output');
+  const ctx = canvas.getContext('2d');
+  let img = null, pixels = null, pending = 0;
+  const ids = ['spacing','lineWidth','angle','contrast','brightness','layers','cross','invert'];
+
+  function status(msg){ el('status').textContent = msg; }
+  function debug(msg){ el('debug').textContent = msg || ''; }
+  function val(id){ return Number(el(id).value); }
+  function labels(){
+    el('spacingOut').textContent=el('spacing').value;
+    el('lineWidthOut').textContent=el('lineWidth').value;
+    el('angleOut').textContent=el('angle').value+'Â°';
+    el('contrastOut').textContent=el('contrast').value+'%';
+    el('brightnessOut').textContent=el('brightness').value+'%';
+    el('layersOut').textContent=el('layers').value;
+  }
+  function schedule(){ labels(); clearTimeout(pending); pending = setTimeout(render, 120); }
+  ids.forEach(id => el(id).addEventListener('input', schedule));
+  el('render').addEventListener('click', render);
+  el('save').addEventListener('click', save);
+  el('file').addEventListener('change', openFile);
+  labels();
+
+  function openFile(evt){
+    const file = evt.target.files && evt.target.files[0];
+    if(!file) return;
+    status('Loading imageâ€¦'); debug(file.name + ' / ' + Math.round(file.size/1024) + ' KB');
+    const reader = new FileReader();
+    reader.onerror = () => status('Could not read that image file.');
+    reader.onload = () => {
+      const im = new Image();
+      im.onerror = () => status('Could not decode that image. Try a JPG or PNG.');
+      im.onload = () => { img = im; preparePixels(); render(); };
+      im.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function preparePixels(){
+    const maxSide = 1200;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+    const off = document.createElement('canvas'); off.width = canvas.width; off.height = canvas.height;
+    const ox = off.getContext('2d');
+    ox.drawImage(img, 0, 0, off.width, off.height);
+    pixels = ox.getImageData(0,0,off.width,off.height).data;
+    debug('Image ready: ' + off.width + 'Ã—' + off.height);
+  }
+
+  function adjustedGrayAt(x,y,w){
+    x = Math.max(0, Math.min(w-1, x|0)); y = Math.max(0, Math.min(canvas.height-1, y|0));
+    const i = (y*w + x) * 4;
+    let g = pixels[i]*0.299 + pixels[i+1]*0.587 + pixels[i+2]*0.114;
+    g = (g - 128) * (val('contrast')/100) + 128;
+    g = g * (val('brightness')/100);
+    return Math.max(0, Math.min(255, g));
+  }
+
+  function render(){
+    labels();
+    if(!img || !pixels){ status('Choose an image to begin.'); return; }
+    const w = canvas.width, h = canvas.height;
+    const invert = el('invert').checked;
+    ctx.fillStyle = invert ? '#000' : '#fff'; ctx.fillRect(0,0,w,h);
+    ctx.strokeStyle = invert ? '#fff' : '#000';
+    ctx.lineCap = 'round'; ctx.lineWidth = val('lineWidth');
+    const layers = val('layers'), base = val('angle'), spacing = val('spacing'), cross = el('cross').checked;
+    const angles = [base, base+55, base-55, base+90, base+25];
+    for(let layer=0; layer<layers; layer++){
+      const threshold = 255 * (layer + 1) / (layers + 1);
+      const a = (cross ? angles[layer % angles.length] : base) * Math.PI / 180;
+      drawLayer(w,h,threshold,a,Math.max(3, spacing + (layers-layer-1)));
+    }
+    status('Rendered. Adjust sliders or tap Save PNG.');
+  }
+
+  function drawLayer(w,h,threshold,angle,spacing){
+    const cx=w/2, cy=h/2, diag=Math.sqrt(w*w+h*h), ca=Math.cos(angle), sa=Math.sin(angle);
+    // u runs along hatch line, v steps between parallel hatch lines
+    const step = 3;
+    for(let v=-diag; v<=diag; v+=spacing){
+      let drawing=false, sx=0, sy=0, lastx=0, lasty=0;
+      for(let u=-diag; u<=diag; u+=step){
+        const x = cx + u*ca - v*sa;
+        const y = cy + u*sa + v*ca;
+        const inside = x>=0 && x<w && y>=0 && y<h && adjustedGrayAt(x,y,w) < threshold;
+        if(inside){
+          if(!drawing){ drawing=true; sx=x; sy=y; }
+          lastx=x; lasty=y;
+        } else if(drawing){
+          ctx.beginPath(); ctx.moveTo(sx,sy); ctx.lineTo(lastx,lasty); ctx.stroke(); drawing=false;
+        }
+      }
+      if(drawing){ ctx.beginPath(); ctx.moveTo(sx,sy); ctx.lineTo(lastx,lasty); ctx.stroke(); }
+    }
+  }
+
+  function save(){
+    if(!img){ status('Choose an image first.'); return; }
+    canvas.toBlob(blob => {
+      if(!blob){ status('Could not create PNG.'); return; }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href=url; a.download='hatched-image.png'; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 2000);
+      status('PNG saved or opened by your browser.');
+    }, 'image/png');
+  }
+
+  // Test hook for local verification.
+  window.__hatchingTest = function(dataUrl){ return new Promise((resolve,reject)=>{ const im=new Image(); im.onload=()=>{ img=im; preparePixels(); render(); resolve(canvas.toDataURL('image/png')); }; im.onerror=reject; im.src=dataUrl; }); };
+})();
+</script>
+</body>
+</html>
+
